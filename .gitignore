@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Data & Volumes
+qdrant_data/
+postgres_data/
+*.db
+*.sqlite3
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.~lock.*
+
+# Node / Dashboard (Phase 6)
+dashboard/node_modules/
+dashboard/.next/
+dashboard/dist/
+
+# Logs & Testing
+*.log
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Private local notes & guides (never pushed)
+private/
