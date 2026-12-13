@@ -11,11 +11,11 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
 
-app = FastAPI(title="WhatsApp AI Chatbot", version="0.1.0")
+app = FastAPI(title="WhatsApp AI Chatbot", version="0.2.0")
 app.include_router(webhooks_router)
 
 
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str | int]:
     """Basic liveness endpoint."""
-    return {"status": "ok", "phase": 1}
+    return {"status": "ok", "phase": 2}

@@ -5,6 +5,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.core.config import Settings, get_settings
 from app.core.security import verify_meta_signature, verify_webhook_token
+from app.services.llm import LLMService
 from app.services.whatsapp import (
     WhatsAppClient,
     extract_messages,
@@ -17,6 +18,11 @@ router = APIRouter(prefix="/webhook", tags=["webhooks"])
 def get_whatsapp_client(settings: Settings = Depends(get_settings)) -> WhatsAppClient:
     """Dependency returning a configured WhatsAppClient."""
     return WhatsAppClient(settings=settings)
+
+
+def get_llm_service(settings: Settings = Depends(get_settings)) -> LLMService:
+    """Dependency returning a configured LLMService."""
+    return LLMService(settings=settings)
 
 
 @router.get("/whatsapp", response_class=PlainTextResponse)
@@ -44,8 +50,9 @@ async def receive_whatsapp_webhook(
     x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
     settings: Settings = Depends(get_settings),
     client: WhatsAppClient = Depends(get_whatsapp_client),
+    llm_service: LLMService = Depends(get_llm_service),
 ) -> dict[str, str | int]:
-    """Verify Meta signature, extract messages, and queue async auto-replies."""
+    """Verify Meta signature, extract messages, and queue async AI replies."""
     raw_body = await request.body()
     if not verify_meta_signature(
         raw_body=raw_body,
@@ -61,6 +68,6 @@ async def receive_whatsapp_webhook(
 
     messages = extract_messages(payload)
     for message in messages:
-        background_tasks.add_task(handle_incoming_message, message, client)
+        background_tasks.add_task(handle_incoming_message, message, client, llm_service)
 
     return {"status": "ok", "queued": len(messages)}
