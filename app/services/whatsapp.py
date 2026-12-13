@@ -4,6 +4,12 @@ from dataclasses import dataclass
 import httpx
 
 from app.core.config import Settings
+from app.services.llm import LLMService
+from app.services.prompts import (
+    LLM_FALLBACK_REPLY,
+    NON_TEXT_FALLBACK_REPLY,
+    build_system_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,20 +71,6 @@ def extract_messages(payload: dict) -> list[IncomingMessage]:
     return extracted
 
 
-def build_auto_reply(message: IncomingMessage) -> str:
-    """Generate the Phase 1 automatic reply for an incoming WhatsApp message."""
-    greeting = f"Hi {message.profile_name}!" if message.profile_name else "Hi there!"
-    if message.msg_type == "text" and message.text and message.text.strip():
-        return (
-            f"{greeting} Thanks for messaging us. "
-            f'We received your message: "{message.text.strip()}"'
-        )
-    return (
-        f"{greeting} Thanks for reaching out! "
-        "We currently support text messages only—please send a text message and we'll reply right away."
-    )
-
-
 class WhatsAppClient:
     """Async client for sending messages via the Meta WhatsApp Cloud API."""
 
@@ -134,15 +126,39 @@ class WhatsAppClient:
 async def handle_incoming_message(
     message: IncomingMessage,
     client: WhatsAppClient,
+    llm_service: LLMService | None = None,
 ) -> None:
-    """Process a single incoming WhatsApp message and send an automatic reply."""
+    """Process a single incoming WhatsApp message and send an AI or fallback reply."""
     logger.info(
         "Processing incoming message wa_id=%s message_id=%s type=%s",
         message.wa_id,
         message.message_id,
         message.msg_type,
     )
-    reply_text = build_auto_reply(message)
+    if message.msg_type != "text" or not (message.text and message.text.strip()):
+        reply_text = NON_TEXT_FALLBACK_REPLY
+    else:
+        active_llm = llm_service or LLMService(settings=client.settings)
+        messages = [
+            {
+                "role": "system",
+                "content": build_system_prompt(active_llm.settings.business_name),
+            },
+            {
+                "role": "user",
+                "content": message.text.strip(),
+            },
+        ]
+        try:
+            reply_text = await active_llm.generate_reply(messages)
+        except Exception:
+            logger.exception(
+                "LLM generation failed wa_id=%s message_id=%s",
+                message.wa_id,
+                message.message_id,
+            )
+            reply_text = LLM_FALLBACK_REPLY
+
     try:
         await client.send_text_message(message.wa_id, reply_text)
     except Exception:
