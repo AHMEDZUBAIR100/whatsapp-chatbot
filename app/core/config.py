@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 15.0
     business_name: str = "Our Business"
 
+    database_url: str = (
+        "postgresql+asyncpg://whatsapp_user:whatsapp_pass@localhost:5432/whatsapp_bot"
+    )
+    memory_max_messages: int = 20
+
 
 @lru_cache
 def get_settings() -> Settings:
