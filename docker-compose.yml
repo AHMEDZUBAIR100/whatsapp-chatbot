@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: whatsapp_bot_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-whatsapp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-whatsapp_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_bot}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U whatsapp_user -d whatsapp_bot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
