@@ -2,9 +2,11 @@ import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.security import verify_meta_signature, verify_webhook_token
+from app.db.session import get_session_factory
 from app.services.llm import LLMService
 from app.services.whatsapp import (
     WhatsAppClient,
@@ -23,6 +25,11 @@ def get_whatsapp_client(settings: Settings = Depends(get_settings)) -> WhatsAppC
 def get_llm_service(settings: Settings = Depends(get_settings)) -> LLMService:
     """Dependency returning a configured LLMService."""
     return LLMService(settings=settings)
+
+
+def get_db_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Dependency returning the application's async SQLAlchemy session factory."""
+    return get_session_factory()
 
 
 @router.get("/whatsapp", response_class=PlainTextResponse)
@@ -51,6 +58,7 @@ async def receive_whatsapp_webhook(
     settings: Settings = Depends(get_settings),
     client: WhatsAppClient = Depends(get_whatsapp_client),
     llm_service: LLMService = Depends(get_llm_service),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
 ) -> dict[str, str | int]:
     """Verify Meta signature, extract messages, and queue async AI replies."""
     raw_body = await request.body()
@@ -68,6 +76,12 @@ async def receive_whatsapp_webhook(
 
     messages = extract_messages(payload)
     for message in messages:
-        background_tasks.add_task(handle_incoming_message, message, client, llm_service)
+        background_tasks.add_task(
+            handle_incoming_message,
+            message,
+            client,
+            llm_service,
+            session_factory,
+        )
 
     return {"status": "ok", "queued": len(messages)}
