@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -6,11 +7,20 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.webhooks import get_llm_service, get_whatsapp_client
+from app.api.webhooks import (
+    get_db_session_factory,
+    get_llm_service,
+    get_whatsapp_client,
+)
 from app.core.config import Settings, get_settings
+from app.db.models import Base, Conversation, Customer, Message
+from app.db.session import create_session_factory
 from app.main import app
 from app.services.llm import LLMService, LLMServiceError
+from app.services.memory import MemoryService
 from app.services.prompts import LLM_FALLBACK_REPLY, NON_TEXT_FALLBACK_REPLY
 from app.services.whatsapp import WhatsAppClient
 
@@ -26,6 +36,7 @@ TEST_SETTINGS = Settings(
     gemini_api_key="test_gemini_key",
     llm_model="gemini-2.5-flash",
     business_name="Acme Support",
+    memory_max_messages=20,
 )
 
 
@@ -88,13 +99,28 @@ def mock_llm_service() -> AsyncMock:
 
 
 @pytest.fixture
+def test_session_factory():
+    engine, session_factory = create_session_factory("sqlite+aiosqlite:///:memory:")
+
+    async def _init() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_init())
+    yield session_factory
+    asyncio.run(engine.dispose())
+
+
+@pytest.fixture
 def api_client(
     mock_whatsapp_client: AsyncMock,
     mock_llm_service: AsyncMock,
+    test_session_factory: async_sessionmaker[AsyncSession],
 ):
     app.dependency_overrides[get_settings] = lambda: TEST_SETTINGS
     app.dependency_overrides[get_whatsapp_client] = lambda: mock_whatsapp_client
     app.dependency_overrides[get_llm_service] = lambda: mock_llm_service
+    app.dependency_overrides[get_db_session_factory] = lambda: test_session_factory
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -103,7 +129,7 @@ def api_client(
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 2}
+    assert response.json() == {"status": "ok", "phase": 3}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
@@ -276,6 +302,176 @@ def test_webhook_post_llm_failure_sends_graceful_fallback(
     to_wa_id, reply_text = mock_whatsapp_client.send_text_message.call_args.args
     assert to_wa_id == "923001234567"
     assert reply_text == LLM_FALLBACK_REPLY
+
+
+def test_webhook_post_multi_turn_memory_passes_history(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    mock_llm_service.generate_reply.side_effect = [
+        "Nice to meet you, Ali!",
+        "Your name is Ali.",
+    ]
+
+    p1 = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.turn1",
+        text="My name is Ali",
+    )
+    raw1 = json.dumps(p1).encode("utf-8")
+    r1 = api_client.post(
+        "/webhook/whatsapp",
+        content=raw1,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw1),
+        },
+    )
+    assert r1.status_code == 200
+
+    p2 = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.turn2",
+        text="What is my name?",
+    )
+    raw2 = json.dumps(p2).encode("utf-8")
+    r2 = api_client.post(
+        "/webhook/whatsapp",
+        content=raw2,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw2),
+        },
+    )
+    assert r2.status_code == 200
+
+    assert mock_llm_service.generate_reply.await_count == 2
+    second_call_messages = mock_llm_service.generate_reply.call_args_list[1].args[0]
+    assert second_call_messages[0]["role"] == "system"
+    assert second_call_messages[1:] == [
+        {"role": "user", "content": "My name is Ali"},
+        {"role": "assistant", "content": "Nice to meet you, Ali!"},
+        {"role": "user", "content": "What is my name?"},
+    ]
+    assert mock_whatsapp_client.send_text_message.call_args_list[1].args == (
+        "923001234567",
+        "Your name is Ali.",
+    )
+
+    async def _inspect() -> tuple[list[Customer], list[Conversation], list[Message]]:
+        async with test_session_factory() as session:
+            customers = list((await session.execute(select(Customer))).scalars().all())
+            convs = list((await session.execute(select(Conversation))).scalars().all())
+            msgs = list(
+                (
+                    await session.execute(
+                        select(Message).order_by(Message.created_at.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return customers, convs, msgs
+
+    customers, convs, msgs = asyncio.run(_inspect())
+    assert len(customers) == 1
+    assert customers[0].wa_id == "923001234567"
+    assert customers[0].name == "Ali"
+    assert len(convs) == 1
+    assert [(m.role, m.content) for m in msgs] == [
+        ("user", "My name is Ali"),
+        ("assistant", "Nice to meet you, Ali!"),
+        ("user", "What is my name?"),
+        ("assistant", "Your name is Ali."),
+    ]
+
+
+def test_webhook_post_deduplicates_replayed_message_id(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    payload = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.dup1",
+        text="Hello once",
+    )
+    raw_body = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256": make_signature(raw_body),
+    }
+
+    r1 = api_client.post("/webhook/whatsapp", content=raw_body, headers=headers)
+    r2 = api_client.post("/webhook/whatsapp", content=raw_body, headers=headers)
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    mock_llm_service.generate_reply.assert_awaited_once()
+    mock_whatsapp_client.send_text_message.assert_awaited_once()
+
+    async def _count_msgs() -> int:
+        async with test_session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(Message).where(Message.wa_message_id == "wamid.dup1")
+                )
+            ).scalars().all()
+            return len(rows)
+
+    assert asyncio.run(_count_msgs()) == 1
+
+
+def test_webhook_post_skips_ai_when_conversation_ai_disabled(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async def _seed_paused_conversation() -> None:
+        async with test_session_factory() as session:
+            memory = MemoryService(session)
+            customer = await memory.get_or_create_customer("923001234567", "Ali")
+            conv = await memory.get_or_create_active_conversation(customer)
+            conv.ai_enabled = False
+            await session.commit()
+
+    asyncio.run(_seed_paused_conversation())
+
+    payload = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.paused1",
+        text="Are you there?",
+    )
+    raw_body = json.dumps(payload).encode("utf-8")
+    response = api_client.post(
+        "/webhook/whatsapp",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw_body),
+        },
+    )
+
+    assert response.status_code == 200
+    mock_llm_service.generate_reply.assert_not_awaited()
+    mock_whatsapp_client.send_text_message.assert_not_awaited()
+
+    async def _fetch_msgs() -> list[Message]:
+        async with test_session_factory() as session:
+            return list((await session.execute(select(Message))).scalars().all())
+
+    msgs = asyncio.run(_fetch_msgs())
+    assert len(msgs) == 1
+    assert msgs[0].role == "user"
+    assert msgs[0].content == "Are you there?"
 
 
 def test_webhook_post_ignores_status_updates(
