@@ -2,9 +2,12 @@ import logging
 from dataclasses import dataclass
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.db.session import get_session_factory
 from app.services.llm import LLMService
+from app.services.memory import MemoryService
 from app.services.prompts import (
     LLM_FALLBACK_REPLY,
     NON_TEXT_FALLBACK_REPLY,
@@ -127,43 +130,96 @@ async def handle_incoming_message(
     message: IncomingMessage,
     client: WhatsAppClient,
     llm_service: LLMService | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
-    """Process a single incoming WhatsApp message and send an AI or fallback reply."""
+    """Deduplicate, persist, generate an AI/fallback reply, and send via WhatsApp."""
     logger.info(
         "Processing incoming message wa_id=%s message_id=%s type=%s",
         message.wa_id,
         message.message_id,
         message.msg_type,
     )
-    if message.msg_type != "text" or not (message.text and message.text.strip()):
-        reply_text = NON_TEXT_FALLBACK_REPLY
-    else:
-        active_llm = llm_service or LLMService(settings=client.settings)
-        messages = [
-            {
-                "role": "system",
-                "content": build_system_prompt(active_llm.settings.business_name),
-            },
-            {
-                "role": "user",
-                "content": message.text.strip(),
-            },
-        ]
+    active_session_factory = session_factory or get_session_factory()
+    async with active_session_factory() as session:
+        memory = MemoryService(session)
+
+        if await memory.is_duplicate_message(message.message_id):
+            logger.info("Ignoring duplicate message wa_message_id=%s", message.message_id)
+            return
+
+        customer = await memory.get_or_create_customer(
+            wa_id=message.wa_id,
+            profile_name=message.profile_name,
+        )
+        conversation = await memory.get_or_create_active_conversation(customer)
+
+        is_text = message.msg_type == "text" and bool(
+            message.text and message.text.strip()
+        )
+        incoming_content = (
+            message.text.strip() if is_text and message.text else f"[{message.msg_type} message]"
+        )
+
+        saved_incoming = await memory.save_incoming_message(
+            conversation=conversation,
+            content=incoming_content,
+            wa_message_id=message.message_id,
+        )
+        if saved_incoming is None:
+            logger.info(
+                "Ignoring concurrent duplicate message wa_message_id=%s",
+                message.message_id,
+            )
+            await session.rollback()
+            return
+
+        await session.commit()
+
+        if not conversation.ai_enabled:
+            logger.info(
+                "AI disabled for conversation_id=%s; skipping automated reply",
+                conversation.id,
+            )
+            return
+
+        if not is_text:
+            reply_text = NON_TEXT_FALLBACK_REPLY
+        else:
+            active_llm = llm_service or LLMService(settings=client.settings)
+            history = await memory.get_recent_history(
+                conversation.id,
+                limit=active_llm.settings.memory_max_messages,
+            )
+            messages = [
+                {
+                    "role": "system",
+                    "content": build_system_prompt(active_llm.settings.business_name),
+                },
+                *history,
+            ]
+            try:
+                reply_text = await active_llm.generate_reply(messages)
+            except Exception:
+                logger.exception(
+                    "LLM generation failed wa_id=%s message_id=%s",
+                    message.wa_id,
+                    message.message_id,
+                )
+                reply_text = LLM_FALLBACK_REPLY
+
         try:
-            reply_text = await active_llm.generate_reply(messages)
+            await client.send_text_message(message.wa_id, reply_text)
         except Exception:
             logger.exception(
-                "LLM generation failed wa_id=%s message_id=%s",
+                "Failed to send WhatsApp reply wa_id=%s message_id=%s",
                 message.wa_id,
                 message.message_id,
             )
-            reply_text = LLM_FALLBACK_REPLY
+            return
 
-    try:
-        await client.send_text_message(message.wa_id, reply_text)
-    except Exception:
-        logger.exception(
-            "Failed to send WhatsApp reply wa_id=%s message_id=%s",
-            message.wa_id,
-            message.message_id,
+        await memory.save_outgoing_message(
+            conversation=conversation,
+            content=reply_text,
+            role="assistant",
         )
+        await session.commit()
