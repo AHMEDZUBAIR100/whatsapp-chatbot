@@ -7,9 +7,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.webhooks import get_whatsapp_client
+from app.api.webhooks import get_llm_service, get_whatsapp_client
 from app.core.config import Settings, get_settings
 from app.main import app
+from app.services.llm import LLMService, LLMServiceError
+from app.services.prompts import LLM_FALLBACK_REPLY, NON_TEXT_FALLBACK_REPLY
 from app.services.whatsapp import WhatsAppClient
 
 TEST_SETTINGS = Settings(
@@ -20,6 +22,10 @@ TEST_SETTINGS = Settings(
     whatsapp_access_token="test_access_token",
     whatsapp_phone_number_id="1234567890",
     graph_api_version="v21.0",
+    llm_provider="gemini",
+    gemini_api_key="test_gemini_key",
+    llm_model="gemini-2.5-flash",
+    business_name="Acme Support",
 )
 
 
@@ -72,9 +78,23 @@ def mock_whatsapp_client() -> AsyncMock:
 
 
 @pytest.fixture
-def api_client(mock_whatsapp_client: AsyncMock):
+def mock_llm_service() -> AsyncMock:
+    service = AsyncMock(spec=LLMService)
+    service.settings = TEST_SETTINGS
+    service.generate_reply = AsyncMock(
+        return_value="Hello! How may I assist you with Acme Support today?"
+    )
+    return service
+
+
+@pytest.fixture
+def api_client(
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+):
     app.dependency_overrides[get_settings] = lambda: TEST_SETTINGS
     app.dependency_overrides[get_whatsapp_client] = lambda: mock_whatsapp_client
+    app.dependency_overrides[get_llm_service] = lambda: mock_llm_service
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -83,7 +103,7 @@ def api_client(mock_whatsapp_client: AsyncMock):
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 1}
+    assert response.json() == {"status": "ok", "phase": 2}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
@@ -144,9 +164,10 @@ def test_webhook_post_rejects_missing_or_invalid_signature(api_client: TestClien
     assert bad_sig.status_code == 403
 
 
-def test_webhook_post_text_message_sends_auto_reply(
+def test_webhook_post_text_message_sends_ai_reply(
     api_client: TestClient,
     mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
 ) -> None:
     payload = make_text_webhook_payload(
         wa_id="923001234567",
@@ -166,16 +187,22 @@ def test_webhook_post_text_message_sends_auto_reply(
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "queued": 1}
+    mock_llm_service.generate_reply.assert_awaited_once()
+    llm_messages = mock_llm_service.generate_reply.call_args.args[0]
+    assert llm_messages[0]["role"] == "system"
+    assert "Acme Support" in llm_messages[0]["content"]
+    assert llm_messages[1] == {"role": "user", "content": "Hello bot"}
+
     mock_whatsapp_client.send_text_message.assert_awaited_once()
     to_wa_id, reply_text = mock_whatsapp_client.send_text_message.call_args.args
     assert to_wa_id == "923001234567"
-    assert "Ali" in reply_text
-    assert "Hello bot" in reply_text
+    assert reply_text == "Hello! How may I assist you with Acme Support today?"
 
 
 def test_webhook_post_non_text_message_sends_fallback(
     api_client: TestClient,
     mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
 ) -> None:
     payload = {
         "object": "whatsapp_business_account",
@@ -212,10 +239,43 @@ def test_webhook_post_non_text_message_sends_fallback(
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "queued": 1}
+    mock_llm_service.generate_reply.assert_not_awaited()
     mock_whatsapp_client.send_text_message.assert_awaited_once()
     to_wa_id, reply_text = mock_whatsapp_client.send_text_message.call_args.args
     assert to_wa_id == "923009998877"
+    assert reply_text == NON_TEXT_FALLBACK_REPLY
     assert "text messages only" in reply_text.lower()
+
+
+def test_webhook_post_llm_failure_sends_graceful_fallback(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+) -> None:
+    mock_llm_service.generate_reply.side_effect = LLMServiceError("Invalid API key")
+    payload = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        text="What are your hours?",
+    )
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    response = api_client.post(
+        "/webhook/whatsapp",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw_body),
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "queued": 1}
+    mock_llm_service.generate_reply.assert_awaited_once()
+    mock_whatsapp_client.send_text_message.assert_awaited_once()
+    to_wa_id, reply_text = mock_whatsapp_client.send_text_message.call_args.args
+    assert to_wa_id == "923001234567"
+    assert reply_text == LLM_FALLBACK_REPLY
 
 
 def test_webhook_post_ignores_status_updates(
