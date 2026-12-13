@@ -21,6 +21,15 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     graph_api_version: str = "v21.0"
 
+    llm_provider: str = "gemini"
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    llm_model: str = "gemini-2.5-flash"
+    llm_temperature: float = 0.4
+    llm_max_output_tokens: int = 500
+    llm_timeout_seconds: float = 15.0
+    business_name: str = "Our Business"
+
 
 @lru_cache
 def get_settings() -> Settings:
