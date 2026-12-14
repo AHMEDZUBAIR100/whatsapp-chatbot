@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.graph import AgentService
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter, webhook_rate_limit
 from app.core.security import verify_meta_signature, verify_webhook_token
 from app.db.session import get_session_factory
 from app.rag.retriever import RAGService
@@ -71,6 +72,7 @@ async def verify_whatsapp_webhook(
 
 
 @router.post("/whatsapp")
+@limiter.limit(webhook_rate_limit)
 async def receive_whatsapp_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
