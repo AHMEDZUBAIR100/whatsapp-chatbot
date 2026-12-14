@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.db.session import get_session_factory
+from app.rag.retriever import RAGService
 from app.services.llm import LLMService
 from app.services.memory import MemoryService
 from app.services.prompts import (
@@ -131,6 +132,7 @@ async def handle_incoming_message(
     client: WhatsAppClient,
     llm_service: LLMService | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    rag_service: RAGService | None = None,
 ) -> None:
     """Deduplicate, persist, generate an AI/fallback reply, and send via WhatsApp."""
     logger.info(
@@ -186,6 +188,23 @@ async def handle_incoming_message(
             reply_text = NON_TEXT_FALLBACK_REPLY
         else:
             active_llm = llm_service or LLMService(settings=client.settings)
+            retrieved_context: str | None = None
+            if rag_service is not None:
+                try:
+                    retrieved_context = await rag_service.retrieve_context(incoming_content)
+                except Exception:
+                    logger.warning(
+                        "RAG retrieval failed wa_id=%s message_id=%s; continuing without context",
+                        message.wa_id,
+                        message.message_id,
+                        exc_info=True,
+                    )
+                finally:
+                    store = getattr(rag_service, "knowledge_store", None)
+                    close_fn = getattr(store, "close", None)
+                    if callable(close_fn):
+                        await close_fn()
+
             history = await memory.get_recent_history(
                 conversation.id,
                 limit=active_llm.settings.memory_max_messages,
@@ -193,7 +212,10 @@ async def handle_incoming_message(
             messages = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(active_llm.settings.business_name),
+                    "content": build_system_prompt(
+                        active_llm.settings.business_name,
+                        retrieved_context=retrieved_context,
+                    ),
                 },
                 *history,
             ]
