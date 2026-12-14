@@ -1,22 +1,31 @@
 import logging
 from contextlib import asynccontextmanager
 
+import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.api.dashboard import router as dashboard_router
+from app.api.health import router as health_router
 from app.api.webhooks import router as webhooks_router
 from app.core.config import get_settings
+from app.core.logging import configure_logging
+from app.core.rate_limit import limiter
 from app.db.session import dispose_engine
 from app.rag.qdrant_client import QdrantKnowledgeStore
 
+settings = get_settings()
+configure_logging(log_level=settings.log_level, json_logs=settings.log_json)
 logger = logging.getLogger(__name__)
 
-settings = get_settings()
-logging.basicConfig(
-    level=getattr(logging, settings.log_level.upper(), logging.INFO),
-    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-)
+if settings.sentry_dsn.strip():
+    sentry_sdk.init(
+        dsn=settings.sentry_dsn.strip(),
+        traces_sample_rate=settings.sentry_traces_sample_rate,
+        environment=settings.app_env,
+    )
 
 
 @asynccontextmanager
@@ -37,7 +46,9 @@ async def lifespan(_app: FastAPI):
     await dispose_engine()
 
 
-app = FastAPI(title="WhatsApp AI Chatbot", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="WhatsApp AI Chatbot", version="1.0.0", lifespan=lifespan)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 cors_origins = [
     origin.strip()
@@ -53,11 +64,6 @@ if cors_origins:
         allow_headers=["*"],
     )
 
+app.include_router(health_router)
 app.include_router(webhooks_router)
 app.include_router(dashboard_router)
-
-
-@app.get("/health", tags=["health"])
-async def health_check() -> dict[str, str | int]:
-    """Basic liveness endpoint."""
-    return {"status": "ok", "phase": 6}
