@@ -15,6 +15,7 @@ from app.api.dashboard import (
     get_dashboard_whatsapp_client,
 )
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter
 from app.db.models import Appointment, Base, Conversation, Document, Order
 from app.db.session import create_session_factory
 from app.main import app
@@ -82,6 +83,7 @@ def dash_client(
     mock_dash_wa: AsyncMock,
     mock_ingestion: IngestionService,
 ):
+    limiter._storage.reset()
     app.dependency_overrides[get_settings] = lambda: DASH_SETTINGS
     app.dependency_overrides[get_dashboard_session_factory] = lambda: dash_session_factory
     app.dependency_overrides[get_dashboard_whatsapp_client] = lambda: mock_dash_wa
@@ -89,6 +91,7 @@ def dash_client(
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
+    limiter._storage.reset()
 
 
 def _login_headers(client: TestClient) -> dict[str, str]:
