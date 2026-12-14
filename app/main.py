@@ -35,11 +35,11 @@ async def lifespan(_app: FastAPI):
     await dispose_engine()
 
 
-app = FastAPI(title="WhatsApp AI Chatbot", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="WhatsApp AI Chatbot", version="0.5.0", lifespan=lifespan)
 app.include_router(webhooks_router)
 
 
 @app.get("/health", tags=["health"])
 async def health_check() -> dict[str, str | int]:
     """Basic liveness endpoint."""
-    return {"status": "ok", "phase": 4}
+    return {"status": "ok", "phase": 5}
