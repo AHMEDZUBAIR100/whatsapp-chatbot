@@ -8,8 +8,10 @@ NON_TEXT_FALLBACK_REPLY = (
 def build_system_prompt(
     business_name: str = "The Eyes Clinic",
     retrieved_context: str | None = None,
+    include_tool_guidance: bool = False,
+    current_datetime_str: str | None = None,
 ) -> str:
-    """Build the system prompt governing tone, eye clinic boundaries, and RAG grounding."""
+    """Build the system prompt governing tone, eye clinic boundaries, RAG grounding, and tools."""
     clean_name = business_name.strip() or "The Eyes Clinic"
     base_prompt = (
         f"You are the official WhatsApp patient support assistant for {clean_name}, an eye clinic.\n\n"
@@ -30,17 +32,35 @@ def build_system_prompt(
     )
 
     clean_context = retrieved_context.strip() if retrieved_context else ""
-    if not clean_context:
-        return base_prompt
+    sections = [base_prompt]
 
-    return (
-        f"{base_prompt}\n\n"
-        "Knowledge Base Grounding:\n"
-        "- Answer clinic policy, service, treatment, doctor, hours, and pricing questions using ONLY the [BUSINESS KNOWLEDGE] section below.\n"
-        "- Quote exact figures and details accurately from [BUSINESS KNOWLEDGE] without extrapolating or guessing.\n"
-        "- If the answer is not contained in [BUSINESS KNOWLEDGE], state clearly that you do not have that information and offer to connect the patient with clinic staff.\n"
-        "- Continue strictly following the non-diagnosis and non-prescribing rules above.\n\n"
-        "[BUSINESS KNOWLEDGE]\n"
-        f"{clean_context}\n"
-        "[/BUSINESS KNOWLEDGE]"
-    )
+    if include_tool_guidance:
+        now_line = (
+            f"Current clinic date & time: {current_datetime_str}\n"
+            if current_datetime_str
+            else ""
+        )
+        sections.append(
+            "Agent Tool Guidance:\n"
+            f"{now_line}"
+            "- Use your tools whenever the patient asks about their profile, orders, appointment slots, booking/cancelling appointments, or speaking with a human.\n"
+            "- Whenever a patient asks for their \"order history\", \"my orders\", \"my history\", or similar phrases, always check and display their clinic appointments as well as any orders (using `list_my_orders` and/or `list_my_appointments`).\n"
+            "- Always check available slots with `check_available_slots` before booking an appointment, and convert dates to `YYYY-MM-DD` and times to 24-hour `HH:MM`.\n"
+            "- Never create or cancel an order unless the patient has explicitly confirmed the items/order number and action.\n"
+            "- When the patient asks to speak to a human representative or confirms wanting clinic staff assistance, immediately call `escalate_to_human` with a brief reason and let them know a staff member will follow up.\n"
+            "- Never claim an appointment, order, or human handoff succeeded unless the corresponding tool confirmed it."
+        )
+
+    if clean_context:
+        sections.append(
+            "Knowledge Base Grounding:\n"
+            "- Answer clinic policy, service, treatment, doctor, hours, and pricing questions using ONLY the [BUSINESS KNOWLEDGE] section below.\n"
+            "- Quote exact figures and details accurately from [BUSINESS KNOWLEDGE] without extrapolating or guessing.\n"
+            "- If the answer is not contained in [BUSINESS KNOWLEDGE], state clearly that you do not have that information and offer to connect the patient with clinic staff.\n"
+            "- Continue strictly following the non-diagnosis and non-prescribing rules above.\n\n"
+            "[BUSINESS KNOWLEDGE]\n"
+            f"{clean_context}\n"
+            "[/BUSINESS KNOWLEDGE]"
+        )
+
+    return "\n\n".join(sections)
