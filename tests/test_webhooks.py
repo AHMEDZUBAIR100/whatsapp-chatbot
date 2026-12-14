@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent.graph import AgentResult, AgentService
 from app.api.webhooks import (
+    get_agent_service,
     get_db_session_factory,
     get_llm_service,
     get_rag_service,
@@ -123,6 +125,7 @@ def api_client(
     app.dependency_overrides[get_llm_service] = lambda: mock_llm_service
     app.dependency_overrides[get_db_session_factory] = lambda: test_session_factory
     app.dependency_overrides[get_rag_service] = lambda: None
+    app.dependency_overrides[get_agent_service] = lambda: None
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -131,7 +134,7 @@ def api_client(
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 4}
+    assert response.json() == {"status": "ok", "phase": 5}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
@@ -615,4 +618,81 @@ def test_webhook_post_rag_failure_degrades_gracefully(
     mock_rag.knowledge_store.close.assert_awaited_once()
     llm_messages = mock_llm_service.generate_reply.call_args.args[0]
     assert "[BUSINESS KNOWLEDGE]" not in llm_messages[0]["content"]
+    mock_whatsapp_client.send_text_message.assert_awaited_once()
+
+
+def test_webhook_post_uses_agent_service_and_skips_after_handoff(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+    test_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async def _run_agent_with_handoff(**kwargs) -> AgentResult:
+        async with test_session_factory() as session:
+            conv = (
+                await session.execute(
+                    select(Conversation).where(
+                        Conversation.customer_id
+                        == (
+                            await session.execute(
+                                select(Customer.id).where(Customer.wa_id == kwargs["wa_id"])
+                            )
+                        ).scalar_one()
+                    )
+                )
+            ).scalar_one()
+            conv.ai_enabled = False
+            conv.status = "needs_human"
+            await session.commit()
+        return AgentResult(
+            reply_text="Connecting you to a clinic representative now.",
+            handoff_requested=True,
+            tool_calls_made=["escalate_to_human"],
+        )
+
+    mock_agent = AsyncMock(spec=AgentService)
+    mock_agent.run = AsyncMock(side_effect=_run_agent_with_handoff)
+    app.dependency_overrides[get_agent_service] = lambda: mock_agent
+
+    p1 = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.agent1",
+        text="I want to speak to a human",
+    )
+    raw1 = json.dumps(p1).encode("utf-8")
+    r1 = api_client.post(
+        "/webhook/whatsapp",
+        content=raw1,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw1),
+        },
+    )
+    assert r1.status_code == 200
+    mock_agent.run.assert_awaited_once()
+    mock_llm_service.generate_reply.assert_not_awaited()
+    mock_whatsapp_client.send_text_message.assert_awaited_once_with(
+        "923001234567",
+        "Connecting you to a clinic representative now.",
+    )
+
+    # Subsequent message after handoff must NOT trigger AI or send automated reply
+    p2 = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.agent2",
+        text="Hello?",
+    )
+    raw2 = json.dumps(p2).encode("utf-8")
+    r2 = api_client.post(
+        "/webhook/whatsapp",
+        content=raw2,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw2),
+        },
+    )
+    assert r2.status_code == 200
+    mock_agent.run.assert_awaited_once()
     mock_whatsapp_client.send_text_message.assert_awaited_once()
