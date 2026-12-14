@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
     llm_temperature: float = 0.4
-    llm_max_output_tokens: int = 500
+    llm_max_output_tokens: int = 1024
     llm_timeout_seconds: float = 15.0
     business_name: str = "The Eyes Clinic"
 
@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     rag_score_threshold: float = 0.62
     rag_chunk_size: int = 700
     rag_chunk_overlap: int = 120
+
+    clinic_timezone: str = "Asia/Karachi"
+    clinic_open_hour: int = 9
+    clinic_close_hour: int = 20
+    appointment_slot_minutes: int = 30
+    agent_max_tool_iterations: int = 6
 
 
 @lru_cache
