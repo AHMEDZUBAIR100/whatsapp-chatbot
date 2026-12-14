@@ -4,6 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent.graph import AgentService
 from app.core.config import Settings, get_settings
 from app.core.security import verify_meta_signature, verify_webhook_token
 from app.db.session import get_session_factory
@@ -38,6 +39,19 @@ def get_rag_service(settings: Settings = Depends(get_settings)) -> RAGService | 
     return RAGService(settings=settings)
 
 
+def get_agent_service(
+    settings: Settings = Depends(get_settings),
+    rag_service: RAGService | None = Depends(get_rag_service),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
+) -> AgentService | None:
+    """Dependency returning a configured Phase 5 LangGraph AgentService."""
+    return AgentService(
+        settings=settings,
+        rag_service=rag_service,
+        session_factory=session_factory,
+    )
+
+
 @router.get("/whatsapp", response_class=PlainTextResponse)
 async def verify_whatsapp_webhook(
     hub_mode: str | None = Query(default=None, alias="hub.mode"),
@@ -66,6 +80,7 @@ async def receive_whatsapp_webhook(
     llm_service: LLMService = Depends(get_llm_service),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
     rag_service: RAGService | None = Depends(get_rag_service),
+    agent_service: AgentService | None = Depends(get_agent_service),
 ) -> dict[str, str | int]:
     """Verify Meta signature, extract messages, and queue async AI replies."""
     raw_body = await request.body()
@@ -90,6 +105,7 @@ async def receive_whatsapp_webhook(
             llm_service,
             session_factory,
             rag_service,
+            agent_service,
         )
 
     return {"status": "ok", "queued": len(messages)}

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent.graph import AgentService
 from app.core.config import Settings
 from app.db.session import get_session_factory
 from app.rag.retriever import RAGService
@@ -133,6 +134,7 @@ async def handle_incoming_message(
     llm_service: LLMService | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     rag_service: RAGService | None = None,
+    agent_service: AgentService | None = None,
 ) -> None:
     """Deduplicate, persist, generate an AI/fallback reply, and send via WhatsApp."""
     logger.info(
@@ -188,46 +190,65 @@ async def handle_incoming_message(
             reply_text = NON_TEXT_FALLBACK_REPLY
         else:
             active_llm = llm_service or LLMService(settings=client.settings)
-            retrieved_context: str | None = None
-            if rag_service is not None:
-                try:
-                    retrieved_context = await rag_service.retrieve_context(incoming_content)
-                except Exception:
-                    logger.warning(
-                        "RAG retrieval failed wa_id=%s message_id=%s; continuing without context",
-                        message.wa_id,
-                        message.message_id,
-                        exc_info=True,
-                    )
-                finally:
-                    store = getattr(rag_service, "knowledge_store", None)
-                    close_fn = getattr(store, "close", None)
-                    if callable(close_fn):
-                        await close_fn()
-
             history = await memory.get_recent_history(
                 conversation.id,
                 limit=active_llm.settings.memory_max_messages,
             )
-            messages = [
-                {
-                    "role": "system",
-                    "content": build_system_prompt(
-                        active_llm.settings.business_name,
-                        retrieved_context=retrieved_context,
-                    ),
-                },
-                *history,
-            ]
-            try:
-                reply_text = await active_llm.generate_reply(messages)
-            except Exception:
-                logger.exception(
-                    "LLM generation failed wa_id=%s message_id=%s",
-                    message.wa_id,
-                    message.message_id,
-                )
-                reply_text = LLM_FALLBACK_REPLY
+            if agent_service is not None:
+                try:
+                    agent_result = await agent_service.run(
+                        history=history,
+                        customer_id=str(customer.id),
+                        wa_id=message.wa_id,
+                        conversation_id=str(conversation.id),
+                    )
+                    reply_text = agent_result.reply_text
+                except Exception:
+                    logger.exception(
+                        "Agent execution failed wa_id=%s message_id=%s",
+                        message.wa_id,
+                        message.message_id,
+                    )
+                    reply_text = LLM_FALLBACK_REPLY
+            else:
+                retrieved_context: str | None = None
+                if rag_service is not None:
+                    try:
+                        retrieved_context = await rag_service.retrieve_context(
+                            incoming_content
+                        )
+                    except Exception:
+                        logger.warning(
+                            "RAG retrieval failed wa_id=%s message_id=%s; continuing without context",
+                            message.wa_id,
+                            message.message_id,
+                            exc_info=True,
+                        )
+                    finally:
+                        store = getattr(rag_service, "knowledge_store", None)
+                        close_fn = getattr(store, "close", None)
+                        if callable(close_fn):
+                            await close_fn()
+
+                messages = [
+                    {
+                        "role": "system",
+                        "content": build_system_prompt(
+                            active_llm.settings.business_name,
+                            retrieved_context=retrieved_context,
+                        ),
+                    },
+                    *history,
+                ]
+                try:
+                    reply_text = await active_llm.generate_reply(messages)
+                except Exception:
+                    logger.exception(
+                        "LLM generation failed wa_id=%s message_id=%s",
+                        message.wa_id,
+                        message.message_id,
+                    )
+                    reply_text = LLM_FALLBACK_REPLY
 
         try:
             await client.send_text_message(message.wa_id, reply_text)
