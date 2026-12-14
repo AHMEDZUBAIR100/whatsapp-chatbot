@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -8,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     Uuid,
@@ -61,6 +63,14 @@ class Customer(Base):
         back_populates="customer",
         cascade="all, delete-orphan",
     )
+    orders: Mapped[list["Order"]] = relationship(
+        back_populates="customer",
+        cascade="all, delete-orphan",
+    )
+    appointments: Mapped[list["Appointment"]] = relationship(
+        back_populates="customer",
+        cascade="all, delete-orphan",
+    )
 
 
 class Conversation(Base):
@@ -91,6 +101,7 @@ class Conversation(Base):
         server_default=text("true"),
         nullable=False,
     )
+    handoff_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_message_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,
@@ -174,3 +185,90 @@ class Document(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+
+class Order(Base):
+    """Customer product/service order created or queried by the LangGraph agent."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    order_number: Mapped[str] = mapped_column(
+        String(32),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    items: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        default=list,
+        nullable=False,
+    )
+    total_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default="pending",
+        server_default="pending",
+        nullable=False,
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    customer: Mapped["Customer"] = relationship(back_populates="orders")
+
+
+class Appointment(Base):
+    """Clinic appointment booked or cancelled by the LangGraph agent."""
+
+    __tablename__ = "appointments"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    service_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    scheduled_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default="booked",
+        server_default="booked",
+        nullable=False,
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    customer: Mapped["Customer"] = relationship(back_populates="appointments")
