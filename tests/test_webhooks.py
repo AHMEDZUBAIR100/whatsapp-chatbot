@@ -19,6 +19,7 @@ from app.api.webhooks import (
     get_whatsapp_client,
 )
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter
 from app.db.models import Base, Conversation, Customer, Message
 from app.db.session import create_session_factory
 from app.main import app
@@ -120,6 +121,7 @@ def api_client(
     mock_llm_service: AsyncMock,
     test_session_factory: async_sessionmaker[AsyncSession],
 ):
+    limiter._storage.reset()
     app.dependency_overrides[get_settings] = lambda: TEST_SETTINGS
     app.dependency_overrides[get_whatsapp_client] = lambda: mock_whatsapp_client
     app.dependency_overrides[get_llm_service] = lambda: mock_llm_service
@@ -129,12 +131,13 @@ def api_client(
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
+    limiter._storage.reset()
 
 
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 6}
+    assert response.json() == {"status": "ok", "phase": 7, "version": "1.0.0"}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
