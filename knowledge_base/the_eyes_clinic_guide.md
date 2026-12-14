@@ -10,7 +10,7 @@
 
 - **Clinic Name:** The Eyes Clinic
 - **Sample Address:** Plot 42-B, Main Boulevard, Gulberg III, Lahore, Pakistan
-- **WhatsApp & Reception Desk:** +92 328 0266846
+- **WhatsApp & Reception Desk:** +92 300 0000000 (Sample — replace with clinic number)
 - **Email:** care@theeyesclinic.example.pk
 - **Regular Clinic Hours (Monday to Saturday):** 9:00 AM – 8:00 PM
 - **Friday Prayer Break:** 1:00 PM – 2:30 PM
