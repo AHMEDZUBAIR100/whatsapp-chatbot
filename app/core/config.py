@@ -28,12 +28,22 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.4
     llm_max_output_tokens: int = 500
     llm_timeout_seconds: float = 15.0
-    business_name: str = "Our Business"
+    business_name: str = "The Eyes Clinic"
 
     database_url: str = (
         "postgresql+asyncpg://whatsapp_user:whatsapp_pass@localhost:5432/whatsapp_bot"
     )
     memory_max_messages: int = 20
+
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
+    qdrant_collection_name: str = "business_knowledge"
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+    rag_top_k: int = 4
+    rag_score_threshold: float = 0.62
+    rag_chunk_size: int = 700
+    rag_chunk_overlap: int = 120
 
 
 @lru_cache
