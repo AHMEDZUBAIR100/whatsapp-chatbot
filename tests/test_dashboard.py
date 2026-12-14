@@ -309,3 +309,21 @@ def test_dashboard_websocket_auth_and_broadcast(
         assert evt["type"] == "conversation_updated"
         assert evt["data"]["id"] == conv_id
         assert evt["data"]["ai_enabled"] is False
+
+
+def test_dashboard_login_fails_closed_when_secrets_unset(
+    dash_client: TestClient,
+) -> None:
+    unconfigured = Settings(
+        app_env="test",
+        dashboard_jwt_secret="",
+        dashboard_admin_email="admin@theeyesclinic.pk",
+        dashboard_admin_password="",
+    )
+    app.dependency_overrides[get_settings] = lambda: unconfigured
+    res = dash_client.post(
+        "/api/auth/login",
+        json={"email": "admin@theeyesclinic.pk", "password": "anything"},
+    )
+    assert res.status_code == 503
+    assert "not configured" in res.json()["detail"].lower()

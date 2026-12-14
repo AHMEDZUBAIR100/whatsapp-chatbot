@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     appointment_slot_minutes: int = 30
     agent_max_tool_iterations: int = 6
 
-    dashboard_jwt_secret: str = "dev_change_me_dashboard_jwt_secret"
+    dashboard_jwt_secret: str = ""
     dashboard_jwt_expire_minutes: int = 720
     dashboard_admin_email: str = "admin@theeyesclinic.pk"
-    dashboard_admin_password: str = "EyesClinic2026!"
+    dashboard_admin_password: str = ""
     dashboard_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     log_json: bool = False

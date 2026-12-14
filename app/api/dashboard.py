@@ -132,6 +132,12 @@ async def dashboard_login(
     settings: Settings = Depends(get_settings),
 ) -> LoginResponse:
     """Authenticate clinic staff credentials and issue a signed JWT."""
+    if not settings.dashboard_jwt_secret.strip() or not settings.dashboard_admin_password:
+        raise HTTPException(
+            status_code=503,
+            detail="Dashboard authentication is not configured",
+        )
+
     if not verify_dashboard_credentials(
         email=body.email,
         password=body.password,
