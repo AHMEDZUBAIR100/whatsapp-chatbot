@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.webhooks import (
     get_db_session_factory,
     get_llm_service,
+    get_rag_service,
     get_whatsapp_client,
 )
 from app.core.config import Settings, get_settings
@@ -121,6 +122,7 @@ def api_client(
     app.dependency_overrides[get_whatsapp_client] = lambda: mock_whatsapp_client
     app.dependency_overrides[get_llm_service] = lambda: mock_llm_service
     app.dependency_overrides[get_db_session_factory] = lambda: test_session_factory
+    app.dependency_overrides[get_rag_service] = lambda: None
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -129,7 +131,7 @@ def api_client(
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 3}
+    assert response.json() == {"status": "ok", "phase": 4}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
@@ -540,3 +542,77 @@ async def test_whatsapp_client_send_text_message_payload() -> None:
         "type": "text",
         "text": {"preview_url": False, "body": "Test reply"},
     }
+
+
+def test_webhook_post_text_message_injects_rag_context(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+) -> None:
+    mock_rag = AsyncMock()
+    mock_rag.knowledge_store = AsyncMock()
+    mock_rag.knowledge_store.close = AsyncMock()
+    mock_rag.retrieve_context = AsyncMock(
+        return_value="[Source 1: the_eyes_clinic_guide.md]\nFemto-LASIK (Both Eyes): PKR 185,000."
+    )
+    app.dependency_overrides[get_rag_service] = lambda: mock_rag
+
+    payload = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.rag1",
+        text="How much is Femto-LASIK?",
+    )
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    response = api_client.post(
+        "/webhook/whatsapp",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw_body),
+        },
+    )
+
+    assert response.status_code == 200
+    mock_rag.retrieve_context.assert_awaited_once_with("How much is Femto-LASIK?")
+    mock_rag.knowledge_store.close.assert_awaited_once()
+    llm_messages = mock_llm_service.generate_reply.call_args.args[0]
+    assert "[BUSINESS KNOWLEDGE]" in llm_messages[0]["content"]
+    assert "PKR 185,000" in llm_messages[0]["content"]
+    mock_whatsapp_client.send_text_message.assert_awaited_once()
+
+
+def test_webhook_post_rag_failure_degrades_gracefully(
+    api_client: TestClient,
+    mock_whatsapp_client: AsyncMock,
+    mock_llm_service: AsyncMock,
+) -> None:
+    mock_rag = AsyncMock()
+    mock_rag.knowledge_store = AsyncMock()
+    mock_rag.knowledge_store.close = AsyncMock()
+    mock_rag.retrieve_context = AsyncMock(side_effect=RuntimeError("Qdrant unavailable"))
+    app.dependency_overrides[get_rag_service] = lambda: mock_rag
+
+    payload = make_text_webhook_payload(
+        wa_id="923001234567",
+        profile_name="Ali",
+        message_id="wamid.rag_fail1",
+        text="What are your hours?",
+    )
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    response = api_client.post(
+        "/webhook/whatsapp",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": make_signature(raw_body),
+        },
+    )
+
+    assert response.status_code == 200
+    mock_rag.knowledge_store.close.assert_awaited_once()
+    llm_messages = mock_llm_service.generate_reply.call_args.args[0]
+    assert "[BUSINESS KNOWLEDGE]" not in llm_messages[0]["content"]
+    mock_whatsapp_client.send_text_message.assert_awaited_once()
