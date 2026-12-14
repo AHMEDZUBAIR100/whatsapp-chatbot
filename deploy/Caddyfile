@@ -1,0 +1,22 @@
+{$DOMAIN:localhost} {
+    encode gzip zstd
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    @backend {
+        path /webhook/* /api/* /ws/* /health /ready
+    }
+
+    handle @backend {
+        reverse_proxy fastapi_app:8000
+    }
+
+    handle {
+        reverse_proxy dashboard:80
+    }
+}
