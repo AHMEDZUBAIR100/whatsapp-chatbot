@@ -15,8 +15,16 @@ from app.services.prompts import (
     NON_TEXT_FALLBACK_REPLY,
     build_system_prompt,
 )
+from app.services.realtime import get_dashboard_hub
 
 logger = logging.getLogger(__name__)
+
+
+async def _safe_broadcast(event_type: str, data: dict) -> None:
+    try:
+        await get_dashboard_hub().broadcast(event_type, data)
+    except Exception:
+        logger.debug("Dashboard broadcast failed event=%s", event_type, exc_info=True)
 
 
 @dataclass(slots=True)
@@ -179,6 +187,24 @@ async def handle_incoming_message(
 
         await session.commit()
 
+        await _safe_broadcast(
+            "message_received",
+            {
+                "conversation_id": str(conversation.id),
+                "customer_id": str(customer.id),
+                "wa_id": customer.wa_id,
+                "customer_name": customer.name,
+                "status": conversation.status,
+                "ai_enabled": conversation.ai_enabled,
+                "message": {
+                    "id": str(saved_incoming.id),
+                    "role": saved_incoming.role,
+                    "content": saved_incoming.content,
+                    "created_at": saved_incoming.created_at.isoformat(),
+                },
+            },
+        )
+
         if not conversation.ai_enabled:
             logger.info(
                 "AI disabled for conversation_id=%s; skipping automated reply",
@@ -203,6 +229,20 @@ async def handle_incoming_message(
                         conversation_id=str(conversation.id),
                     )
                     reply_text = agent_result.reply_text
+                    if agent_result.handoff_requested:
+                        await session.refresh(conversation)
+                        await _safe_broadcast(
+                            "handoff_alert",
+                            {
+                                "conversation_id": str(conversation.id),
+                                "customer_id": str(customer.id),
+                                "wa_id": customer.wa_id,
+                                "customer_name": customer.name,
+                                "status": conversation.status,
+                                "ai_enabled": conversation.ai_enabled,
+                                "handoff_reason": conversation.handoff_reason,
+                            },
+                        )
                 except Exception:
                     logger.exception(
                         "Agent execution failed wa_id=%s message_id=%s",
@@ -260,9 +300,21 @@ async def handle_incoming_message(
             )
             return
 
-        await memory.save_outgoing_message(
+        saved_outgoing = await memory.save_outgoing_message(
             conversation=conversation,
             content=reply_text,
             role="assistant",
         )
         await session.commit()
+        await _safe_broadcast(
+            "message_sent",
+            {
+                "conversation_id": str(conversation.id),
+                "message": {
+                    "id": str(saved_outgoing.id),
+                    "role": saved_outgoing.role,
+                    "content": saved_outgoing.content,
+                    "created_at": saved_outgoing.created_at.isoformat(),
+                },
+            },
+        )
