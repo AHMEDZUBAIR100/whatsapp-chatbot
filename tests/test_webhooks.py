@@ -134,7 +134,7 @@ def api_client(
 def test_health_check(api_client: TestClient) -> None:
     response = api_client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "phase": 5}
+    assert response.json() == {"status": "ok", "phase": 6}
 
 
 def test_webhook_verification_success(api_client: TestClient) -> None:
