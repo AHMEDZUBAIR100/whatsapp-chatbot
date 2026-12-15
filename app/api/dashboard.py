@@ -9,6 +9,7 @@ from fastapi import (
     File,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -19,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter, login_rate_limit
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -123,7 +125,9 @@ async def _close_ingestion_store(service: IngestionService) -> None:
 
 
 @router.post("/api/auth/login", response_model=LoginResponse)
+@limiter.limit(login_rate_limit)
 async def dashboard_login(
+    request: Request,
     body: LoginRequest,
     settings: Settings = Depends(get_settings),
 ) -> LoginResponse:
