@@ -21,6 +21,10 @@ dependencies = [
     "langchain-google-genai>=2.1",
     "pyjwt>=2.9",
     "python-multipart>=0.0.18",
+    "structlog>=24.4",
+    "slowapi>=0.1.9",
+    "tenacity>=9.0",
+    "sentry-sdk>=2.19",
 ]
 
 [project.optional-dependencies]
