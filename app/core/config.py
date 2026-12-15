@@ -57,6 +57,15 @@ class Settings(BaseSettings):
     dashboard_admin_password: str = "EyesClinic2026!"
     dashboard_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    log_json: bool = False
+    sentry_dsn: str = ""
+    sentry_traces_sample_rate: float = 0.1
+    rate_limit_enabled: bool = True
+    rate_limit_login: str = "10/minute"
+    rate_limit_webhook: str = "120/minute"
+    whatsapp_send_max_retries: int = 3
+    domain: str = "localhost"
+
 
 @lru_cache
 def get_settings() -> Settings:
